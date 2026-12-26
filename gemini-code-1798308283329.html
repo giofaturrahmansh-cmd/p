@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Photo Booth LDR — Live Frame</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen p-5">
+  <div class="max-w-3xl mx-auto space-y-4 rounded-2xl border border-white/10 bg-white/5 p-5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h1 class="text-xl font-bold">Photo Booth LDR — Live Mode</h1>
+      <span id="status" class="text-sm text-amber-300">Belum connect</span>
+    </div>
+
+    <div class="flex flex-wrap gap-2">
+      <input id="roomInput" value="LDR123" class="flex-1 min-w-32 px-3 py-2 rounded-xl bg-black/40 border border-white/15 font-mono uppercase" />
+      <button id="btnConnect" class="px-4 py-2 rounded-xl bg-rose-500 font-semibold">Connect</button>
+      <button id="btnLive" class="px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 font-bold">Mulai Live</button>
+      <button id="btnSnap" class="px-4 py-2 rounded-xl bg-white/15 font-semibold">Jepret Masuk Strip</button>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="space-y-1">
+        <p class="text-xs text-zinc-400">Kamera Kamu</p>
+        <video id="localVideo" autoplay playsinline muted class="w-full aspect-[4/3] rounded-xl bg-black object-cover -scale-x-100"></video>
+      </div>
+      <div class="space-y-1">
+        <p class="text-xs text-zinc-400">Live Pasangan</p>
+        <img id="remoteLive" alt="Live pasangan" class="w-full aspect-[4/3] rounded-xl bg-black object-cover" />
+      </div>
+    </div>
+
+    <div class="space-y-2">
+      <div class="flex items-center justify-between">
+        <p class="text-xs text-zinc-400">Strip Hasil Jepretan</p>
+        <button id="btnDownload" class="text-xs px-3 py-1.5 rounded-lg bg-white text-zinc-950 font-semibold">Download PNG</button>
+      </div>
+      <canvas id="stripCanvas" class="w-full max-w-md mx-auto block rounded-xl bg-black/40"></canvas>
+    </div>
+
+    <pre id="log" class="text-xs bg-black/50 p-3 rounded-xl h-28 overflow-auto text-zinc-300"></pre>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://bkzdgodxanwweeknwgkl.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_4p-uCK0h98q1o4M004yGZg_sF4kO3BS';
+
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    const logEl = document.getElementById('log');
+    const statusEl = document.getElementById('status');
+    const localVideo = document.getElementById('localVideo');
+    const remoteLive = document.getElementById('remoteLive');
+    const stripCanvas = document.getElementById('stripCanvas');
+
+    let channel = null;
+    let isSub = false;
+    let liveTimer = null;
+    let isLive = false;
+    const myPhotos = [];
+    const partnerPhotos = [];
+
+    const log = (m) => {
+      logEl.textContent += `[${new Date().toLocaleTimeString()}] ${m}\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    function snapDataUrl(w, h, quality) {
+      if (!localVideo.videoWidth) return null;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(localVideo, 0, 0, w, h);
+      return c.toDataURL('image/jpeg', quality);
+    }
+
+    function renderStrip() {
+      const count = Math.max(myPhotos.length, partnerPhotos.length, 1);
+      const pad = 20, gap = 10, pw = 240, ph = 180;
+      stripCanvas.width = pad * 2 + pw * 2 + gap;
+      stripCanvas.height = pad * 2 + count * (ph + gap);
+      const ctx = stripCanvas.getContext('2d');
+      ctx.fillStyle = '#111116';
+      ctx.fillRect(0, 0, stripCanvas.width, stripCanvas.height);
+
+      for (let i = 0; i < count; i++) {
+        const y = pad + i * (ph + gap);
+        if (myPhotos[i]) ctx.drawImage(myPhotos[i], pad, y, pw, ph);
+        if (partnerPhotos[i]) ctx.drawImage(partnerPhotos[i], pad + pw + gap, y, pw, ph);
+      }
+    }
+
+    function loadImg(src) {
+      return new Promise((res) => {
+        const img = new Image();
+        img.onload = () => res(img);
+        img.src = src;
+      });
+    }
+
+    document.getElementById('btnConnect').addEventListener('click', async () => {
+      const code = (document.getElementById('roomInput').value || 'LDR123').trim().toUpperCase();
+      if (channel) await sb.removeChannel(channel);
+      isSub = false;
+      statusEl.textContent = `Connecting ${code}...`;
+
+      channel = sb.channel(`photobooth-${code}`, { config: { broadcast: { self: false } } });
+      channel.on('broadcast', { event: 'live' }, async ({ payload }) => {
+        if (!payload) return;
+        if (payload.type === 'frame' && payload.dataUrl) {
+          remoteLive.src = payload.dataUrl;
+        } else if (payload.type === 'snap' && payload.dataUrl) {
+          partnerPhotos.push(await loadImg(payload.dataUrl));
+          renderStrip();
+          log('Foto pasangan masuk ke strip.');
+        }
+      });
+
+      channel.subscribe((st) => {
+        statusEl.textContent = `${code}: ${st}`;
+        isSub = st === 'SUBSCRIBED';
+        log(`Status: ${st}`);
+      });
+    });
+
+    document.getElementById('btnLive').addEventListener('click', async () => {
+      const btn = document.getElementById('btnLive');
+      if (isLive) {
+        clearInterval(liveTimer);
+        isLive = false;
+        btn.textContent = 'Mulai Live';
+        log('Live dihentikan.');
+        return;
+      }
+
+      try {
+        if (!localVideo.srcObject) {
+          localVideo.srcObject = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      } catch (e) {
+        return log(`Kamera gagal: ${e.message}`);
+      }
+
+      isLive = true;
+      btn.textContent = 'Stop Live';
+      log('Live frame dimulai.');
+
+      liveTimer = setInterval(async () => {
+        if (!channel || !isSub) return;
+        const frame = snapDataUrl(240, 180, 0.35);
+        if (!frame) return;
+        await channel.send({ type: 'broadcast', event: 'live', payload: { type: 'frame', dataUrl: frame } });
+      }, 220);
+    });
+
+    document.getElementById('btnSnap').addEventListener('click', async () => {
+      const photo = snapDataUrl(640, 480, 0.72);
+      if (!photo) return log('Aktifkan Live / kamera dulu.');
+      myPhotos.push(await loadImg(photo));
+      renderStrip();
+      if (channel && isSub) {
+        await channel.send({ type: 'broadcast', event: 'live', payload: { type: 'snap', dataUrl: photo } });
+        log('Jepretan dikirim ke strip pasangan.');
+      }
+    });
+
+    document.getElementById('btnDownload').addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.download = `ldr-strip-${Date.now()}.png`;
+      a.href = stripCanvas.toDataURL('image/png');
+      a.click();
+    });
+
+    renderStrip();
+  </script>
+</body>
+</html>
